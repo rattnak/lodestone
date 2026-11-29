@@ -14,8 +14,8 @@ type ExecLauncher struct {
 	// Binary is the executable to run.
 	Binary string
 	// Args builds the argument list for a node. restart is false on a node's
-	// first launch and true afterwards — a restarted node must rejoin the
-	// cluster it already belongs to rather than found a new one.
+	// first launch and true afterwards, so a relaunched node can rejoin the
+	// cluster it already belongs to instead of being told to found one.
 	Args func(spec NodeSpec, restart bool) []string
 	// LogDir, if set, receives one append-only log file per node holding the
 	// process's stdout and stderr. If empty, output is discarded.
