@@ -53,6 +53,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			os.Exit(1)
 		}
+	case "cluster-local":
+		if err := runClusterLocal(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		}
 	case "dashboard":
 		if err := runDashboard(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
@@ -68,6 +73,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
   lodestone serve     -data <dir> [-addr :7437]
   lodestone cluster   -data <dir> -addr <host:port> [-bootstrap | -seeds <addrs>]
+  lodestone cluster-local [-nodes 3] [-data ./local-cluster] [-base-port 7601]
   lodestone dashboard -server <host:port> [-addr :8437]
   lodestone ingest    -data <dir> -server <host:port> [-sources wikipedia,hackernews]
   lodestone search    -file <texts.txt> -query "..." [-k 5] [-ollama URL] [-model NAME]
@@ -76,6 +82,10 @@ serve runs a single lodestone node: KV + vector search over gRPC.
 
 cluster runs a distributed node: partitioned, Raft-replicated. Start the first
 node with -bootstrap, then add more with -seeds pointing at a running node.
+
+cluster-local runs a whole cluster on this machine — one child process per
+node, supervised so each can be killed and restarted — and stops them all on
+Ctrl-C. Logs go to <data>/logs.
 
 dashboard serves the live web console (telemetry + search) over HTTP, bridging
 the node's gRPC API to the browser. Open http://localhost:8437.
