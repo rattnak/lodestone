@@ -54,7 +54,13 @@
   .chart .clab{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}
   .chart .ct{font:600 10px/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint)}
   .chart .cv{font:600 15px/1 var(--mono);font-variant-numeric:tabular-nums}
-  .chart canvas{width:100%;height:56px;display:block}
+  .chart canvas{width:100%;height:84px;display:block}
+  .rangesel{display:flex;gap:4px;align-items:center}
+  .rangesel button{font:600 10px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;cursor:pointer;color:var(--ink-dim);background:var(--inset);border:1px solid var(--line);border-radius:6px;padding:6px 9px}
+  .rangesel button:hover{border-color:var(--line-strong)}
+  .rangesel button[aria-pressed="true"]{color:var(--lode);border-color:var(--lode);background:color-mix(in srgb,var(--lode) 12%,transparent)}
+  .rangesel button:focus-visible{outline:2px solid color-mix(in srgb,var(--lode) 55%,transparent);outline-offset:1px}
+  .phead .tools{display:flex;align-items:center;gap:12px}
   .store{display:flex;flex-direction:column;gap:16px}
   .srow{display:flex;flex-direction:column;gap:6px}
   .srow .top{display:flex;justify-content:space-between;align-items:baseline}
@@ -112,11 +118,20 @@
 
 <div class="wrap">
   <section class="panel">
-    <div class="phead"><h2>Throughput</h2><span class="note">live · operations per second</span></div>
+    <div class="phead"><h2>Throughput</h2>
+      <div class="tools">
+        <span class="note" id="tp-note">live · operations per second</span>
+        <div class="rangesel" role="group" aria-label="Chart time range">
+          <button type="button" data-r="1m" aria-pressed="true">1m</button>
+          <button type="button" data-r="5m" aria-pressed="false">5m</button>
+          <button type="button" data-r="15m" aria-pressed="false">15m</button>
+        </div>
+      </div>
+    </div>
     <div class="charts">
-      <div class="chart"><div class="clab"><span class="ct">Writes</span><span class="cv" id="cv-put" style="color:var(--field)">0</span></div><canvas id="ch-put" width="320" height="112"></canvas></div>
-      <div class="chart"><div class="clab"><span class="ct">Reads</span><span class="cv" id="cv-get" style="color:var(--good)">0</span></div><canvas id="ch-get" width="320" height="112"></canvas></div>
-      <div class="chart"><div class="clab"><span class="ct">Searches</span><span class="cv" id="cv-srch" style="color:var(--lode)">0</span></div><canvas id="ch-srch" width="320" height="112"></canvas></div>
+      <div class="chart"><div class="clab"><span class="ct">Writes</span><span class="cv" id="cv-put" style="color:var(--field)">0</span></div><canvas id="ch-put" width="320" height="168" role="img" aria-label="Writes per second"></canvas></div>
+      <div class="chart"><div class="clab"><span class="ct">Reads</span><span class="cv" id="cv-get" style="color:var(--good)">0</span></div><canvas id="ch-get" width="320" height="168" role="img" aria-label="Reads per second"></canvas></div>
+      <div class="chart"><div class="clab"><span class="ct">Searches</span><span class="cv" id="cv-srch" style="color:var(--lode)">0</span></div><canvas id="ch-srch" width="320" height="168" role="img" aria-label="Searches per second"></canvas></div>
     </div>
   </section>
 
@@ -178,8 +193,21 @@
   "use strict";
   const $ = s => document.querySelector(s);
   const reduce = matchMedia("(prefers-reduced-motion:reduce)").matches;
-  const series = { put:Array(60).fill(0), get:Array(60).fill(0), srch:Array(60).fill(0) };
+  // Throughput points {t, put, get, search} (ops/s, t in server ms), oldest
+  // first. Seeded from the gateway's /api/history so a reload keeps the charts,
+  // then extended live from the telemetry stream.
+  const RANGES = { "1m":60, "5m":300, "15m":900 };
+  const GAP_MS = 3500;               // a longer silence than this breaks the line
+  let rangeKey = loadRange();
+  let pts = [];
+  let seeding = false, pending = []; // live points that arrive while history loads
   let prev = null, connected = false;
+
+  function loadRange(){
+    try { const r = localStorage.getItem("lodestone.range"); if (r in RANGES) return r; } catch(_){}
+    return "1m";
+  }
+  function saveRange(r){ try { localStorage.setItem("lodestone.range", r); } catch(_){} }
 
   function setConn(live){
     connected = live;
@@ -190,15 +218,16 @@
 
   function onSnap(s){
     setConn(true);
-    // derive per-second rates from counter deltas
-    if (prev){
-      const dt = Math.max(1, (s.unixMs - prev.unixMs)/1000);
-      push(series.put, Math.max(0, Math.round((s.puts-prev.puts)/dt)));
-      push(series.get, Math.max(0, Math.round((s.gets-prev.gets)/dt)));
-      push(series.srch, Math.max(0, Math.round((s.searches-prev.searches)/dt)));
+    // Derive per-second rates from counter deltas, the way the gateway does:
+    // a counter that went backwards (server restart) or a clock that did not
+    // advance only resets the baseline.
+    if (prev && s.unixMs > prev.unixMs && s.puts>=prev.puts && s.gets>=prev.gets && s.searches>=prev.searches){
+      const dt = (s.unixMs - prev.unixMs)/1000;
+      addPoint({ t:s.unixMs, put:(s.puts-prev.puts)/dt, get:(s.gets-prev.gets)/dt, search:(s.searches-prev.searches)/dt });
     }
     prev = s;
-    const r = {put:series.put.at(-1), get:series.get.at(-1), srch:series.srch.at(-1)};
+    const last = pts.at(-1) || {put:0,get:0,search:0};
+    const r = {put:Math.round(last.put), get:Math.round(last.get), srch:Math.round(last.search)};
     $("#cv-put").textContent = r.put; $("#cv-get").textContent = r.get; $("#cv-srch").textContent = r.srch;
     $("#h-vecs").textContent = fmt(s.indexedVectors);
     $("#h-tput").innerHTML = `${r.put+r.get+r.srch} <small>op/s</small>`;
@@ -218,7 +247,32 @@
     $("#cl-srch").textContent = fmt(s.searches);
     drawAll();
   }
-  function push(a,v){ a.push(v); if(a.length>60) a.shift(); }
+
+  // addPoint appends a live point, or holds it back while history is loading
+  // so the two sources can be stitched without a gap or a duplicate.
+  function addPoint(p){
+    if (seeding){ pending.push(p); return; }
+    if (pts.length && p.t <= pts.at(-1).t) return;
+    pts.push(p);
+    const keep = RANGES["15m"]*1000 + 5000;
+    while (pts.length && pts[0].t < p.t - keep) pts.shift();
+  }
+
+  // loadHistory replaces the series with the gateway's retained samples.
+  async function loadHistory(){
+    seeding = true; pending = [];
+    try {
+      const res = await fetch("/api/history?window=" + RANGES["15m"]);
+      if (res.ok){
+        const d = await res.json();
+        pts = (d.samples||[]).map(s => ({ t:s.t, put:s.put, get:s.get, search:s.search }));
+      }
+    } catch(_){ /* older gateway or offline: stay live-only */ }
+    seeding = false;
+    const q = pending; pending = [];
+    q.forEach(addPoint);
+    drawAll();
+  }
 
   // --- SSE telemetry ---
   function connect(){
@@ -229,21 +283,62 @@
 
   // --- charts ---
   function drawAll(){
-    draw($("#ch-put"), series.put, cssVar("--field"));
-    draw($("#ch-get"), series.get, cssVar("--good"));
-    draw($("#ch-srch"), series.srch, cssVar("--lode"));
+    draw($("#ch-put"), "put", cssVar("--field"));
+    draw($("#ch-get"), "get", cssVar("--good"));
+    draw($("#ch-srch"), "search", cssVar("--lode"));
   }
-  function draw(cv, data, color){
+  const AXIS_H = 15;
+  function draw(cv, key, color){
     const dpr = Math.min(2, devicePixelRatio||1), w=cv.clientWidth, h=cv.clientHeight;
-    if (cv.width!==w*dpr){ cv.width=w*dpr; cv.height=h*dpr; }
+    if (!w || !h) return;
+    if (cv.width!==Math.round(w*dpr) || cv.height!==Math.round(h*dpr)){ cv.width=Math.round(w*dpr); cv.height=Math.round(h*dpr); }
     const ctx = cv.getContext("2d"); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,w,h);
-    const max=Math.max(5,...data)*1.15, n=data.length, X=i=>i/(n-1)*w, Y=v=>h-(v/max)*(h-6)-2;
-    ctx.strokeStyle=cssVar("--line"); ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(0,h-.5); ctx.lineTo(w,h-.5); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0,h); data.forEach((v,i)=>ctx.lineTo(X(i),Y(v))); ctx.lineTo(w,h); ctx.closePath();
-    const g=ctx.createLinearGradient(0,0,0,h); g.addColorStop(0,color+"44"); g.addColorStop(1,color+"05"); ctx.fillStyle=g; ctx.fill();
-    ctx.beginPath(); data.forEach((v,i)=> i?ctx.lineTo(X(i),Y(v)):ctx.moveTo(X(i),Y(v))); ctx.strokeStyle=color; ctx.lineWidth=1.6; ctx.lineJoin="round"; ctx.stroke();
-    ctx.beginPath(); ctx.arc(X(n-1),Y(data.at(-1)),2.6,0,7); ctx.fillStyle=color; ctx.fill();
+
+    // The right edge is the newest sample (server time), not the browser
+    // clock, so a skewed clock cannot push the data off the chart.
+    const spanMs = RANGES[rangeKey]*1000;
+    const tEnd = pts.length ? pts.at(-1).t : 0, tStart = tEnd - spanMs;
+    const vis = pts.filter(p => p.t >= tStart);
+    const peak = vis.reduce((m,p)=>Math.max(m,p[key]),0);
+    const ph = h - AXIS_H, max = Math.max(5, peak)*1.15;
+    const X = t => (t - tStart)/spanMs*w, Y = v => ph - (v/max)*(ph-8) - 2;
+
+    ctx.strokeStyle=cssVar("--line"); ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(0,ph+.5); ctx.lineTo(w,ph+.5); ctx.stroke();
+
+    // Split on gaps so a collector outage reads as a break, not a straight line.
+    const segs = []; let cur = [];
+    vis.forEach(p => { if (cur.length && p.t - cur.at(-1).t > GAP_MS){ segs.push(cur); cur = []; } cur.push(p); });
+    if (cur.length) segs.push(cur);
+    segs.forEach(seg => {
+      if (seg.length > 1){
+        ctx.beginPath(); ctx.moveTo(X(seg[0].t),ph); seg.forEach(p=>ctx.lineTo(X(p.t),Y(p[key]))); ctx.lineTo(X(seg.at(-1).t),ph); ctx.closePath();
+        const g=ctx.createLinearGradient(0,0,0,ph); g.addColorStop(0,color+"44"); g.addColorStop(1,color+"05"); ctx.fillStyle=g; ctx.fill();
+        ctx.beginPath(); seg.forEach((p,i)=> i?ctx.lineTo(X(p.t),Y(p[key])):ctx.moveTo(X(p.t),Y(p[key])));
+        ctx.strokeStyle=color; ctx.lineWidth=1.6; ctx.lineJoin="round"; ctx.stroke();
+      }
+    });
+    if (vis.length){ ctx.beginPath(); ctx.arc(X(vis.at(-1).t),Y(vis.at(-1)[key]),2.6,0,7); ctx.fillStyle=color; ctx.fill(); }
+
+    // Time axis along the bottom, and the peak so the scale is readable.
+    ctx.font="500 9px ui-monospace,monospace"; ctx.fillStyle=cssVar("--ink-faint"); ctx.textBaseline="alphabetic";
+    ctx.textAlign="left"; ctx.fillText("-"+rangeKey, 0, h-3);
+    ctx.textAlign="center"; ctx.fillText("-"+axisLabel(spanMs/2), w/2, h-3);
+    ctx.textAlign="right"; ctx.fillText("now", w, h-3);
+    if (peak > 0){ ctx.textAlign="left"; ctx.fillText("peak "+fmt(Math.round(peak))+"/s", 0, 9); }
+    cv.setAttribute("aria-label", `${key} per second, last ${rangeKey}`+(peak>0?`, peak ${Math.round(peak)}`:""));
   }
+  function axisLabel(ms){ const s=Math.round(ms/1000); return s>=60 ? (s%60? Math.floor(s/60)+"m"+(s%60)+"s" : (s/60)+"m") : s+"s"; }
+
+  document.querySelectorAll(".rangesel button").forEach(b => {
+    b.addEventListener("click", () => setRange(b.dataset.r));
+  });
+  function setRange(r){
+    if (!(r in RANGES)) return;
+    rangeKey = r; saveRange(r);
+    document.querySelectorAll(".rangesel button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.r===r)));
+    drawAll();
+  }
+  addEventListener("resize", () => drawAll());
 
   // --- search ---
   $("#ragform").addEventListener("submit", async e => {
@@ -319,7 +414,7 @@
   function fmt(n){ n=Number(n)||0; return n>=1e6?(n/1e6).toFixed(2)+"M":n>=1e3?(n/1e3).toFixed(1)+"k":String(n); }
   function esc(s){ const d=document.createElement("div"); d.textContent=s; return d.innerHTML; }
 
-  drawAll(); connect(); pollTopo();
+  setRange(rangeKey); connect(); loadHistory(); pollTopo();
 })();
 </script>
 </body>
