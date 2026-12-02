@@ -4,10 +4,13 @@ package client
 
 import (
 	"context"
+	"errors"
 	"iter"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/resolver"
+	"google.golang.org/grpc/resolver/manual"
 
 	"github.com/rattnak/lodestone/internal/server/pb"
 )
@@ -21,6 +24,35 @@ type Client struct {
 // Dial connects to a lodestone server at addr (host:port).
 func Dial(addr string) (*Client, error) {
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, err
+	}
+	return FromConn(conn), nil
+}
+
+// DialAny connects to a cluster through any of addrs. It uses the first
+// address that answers and, when that connection is lost, moves on to the
+// next, so a caller that is not tied to one node (the console, say) keeps
+// working while individual nodes are killed and restarted.
+//
+// Failover is per connection, not per call: the first RPC issued right after
+// the node it was using dies can fail, and the next one succeeds.
+func DialAny(addrs ...string) (*Client, error) {
+	if len(addrs) == 0 {
+		return nil, errors.New("client: DialAny needs at least one address")
+	}
+	if len(addrs) == 1 {
+		return Dial(addrs[0])
+	}
+	r := manual.NewBuilderWithScheme("lodestone")
+	state := resolver.State{}
+	for _, a := range addrs {
+		state.Addresses = append(state.Addresses, resolver.Address{Addr: a})
+	}
+	r.InitialState(state)
+	conn, err := grpc.NewClient("lodestone:///cluster",
+		grpc.WithResolvers(r),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return nil, err
 	}
