@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -283,4 +288,193 @@ func TestLocalClusterSurvivesKillAndRestart(t *testing.T) {
 			return put(c1, "settle", tag)
 		})
 	}
+}
+
+func TestClusterLocalRejectsUnsafeConsoleFlags(t *testing.T) {
+	// All of these must fail before any node process is started.
+	for name, args := range map[string][]string{
+		"admin without a dashboard": {"-admin"},
+		"admin on every interface":  {"-admin", "-dashboard", ":0"},
+		"admin on a LAN address":    {"-admin", "-dashboard", "192.168.1.5:8437"},
+		"zero nodes":                {"-nodes", "0"},
+	} {
+		if err := runClusterLocal(args); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
+
+func TestClusterLocalRejectsBusyConsolePort(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := runClusterLocal([]string{"-dashboard", l.Addr().String()}); err == nil {
+		t.Fatal("a console address that is already in use should fail up front")
+	}
+}
+
+// TestClusterLocalConsoleControls runs the real binary with the console and
+// admin API enabled and drives it over HTTP exactly as the page does: the
+// token comes from the printed link, a node is killed and restarted, and the
+// console keeps reaching the cluster after the founder dies.
+func TestClusterLocalConsoleControls(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the binary and runs a real 3-process cluster")
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "lodestone")
+	build := exec.Command("go", "build", "-o", bin, "github.com/rattnak/lodestone/cmd/lodestone")
+	build.Stderr = os.Stderr
+	if err := build.Run(); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	base := freeBasePort(t, 3)
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dash := lis.Addr().String()
+	lis.Close()
+
+	cmd := exec.Command(bin, "cluster-local", "-nodes", "3", "-data", filepath.Join(root, "data"),
+		"-base-port", strconv.Itoa(base), "-partitions", "4",
+		"-dashboard", dash, "-admin", "-no-embed")
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	var outMu sync.Mutex
+	linkc := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(stderr)
+		for sc.Scan() {
+			line := sc.Text()
+			outMu.Lock()
+			out.WriteString(line + "\n")
+			outMu.Unlock()
+			if i := strings.Index(line, "#token="); i >= 0 {
+				select {
+				case linkc <- line[i+len("#token="):]:
+				default:
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		cmd.Process.Signal(os.Interrupt)
+		done := make(chan struct{})
+		go func() { cmd.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			cmd.Process.Kill()
+			<-done
+		}
+		if t.Failed() {
+			outMu.Lock()
+			t.Logf("cluster-local output:\n%s", out.String())
+			outMu.Unlock()
+		}
+	})
+
+	var token string
+	select {
+	case token = <-linkc:
+	case <-time.After(30 * time.Second):
+		t.Fatal("no console link printed")
+	}
+	if len(token) < 32 {
+		t.Fatalf("token %q looks too short", token)
+	}
+
+	baseURL := "http://" + dash
+	call := func(method, path string, withToken bool) (int, map[string]any) {
+		req, _ := http.NewRequest(method, baseURL+path, nil)
+		if withToken {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		json.NewDecoder(resp.Body).Decode(&m)
+		return resp.StatusCode, m
+	}
+	nodeState := func(i int) string {
+		_, m := call("GET", "/api/nodes", true)
+		nodes, _ := m["nodes"].([]any)
+		if i >= len(nodes) {
+			return ""
+		}
+		n, _ := nodes[i].(map[string]any)
+		s, _ := n["state"].(string)
+		return s
+	}
+	node := func(i int) string { return fmt.Sprintf("127.0.0.1:%d", base+i) }
+
+	// Locked without the token, and the token alone is enough.
+	if code, _ := call("GET", "/api/nodes", false); code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/nodes without a token = %d, want 401", code)
+	}
+	if code, _ := call("POST", "/api/nodes/"+node(1)+"/kill", false); code != http.StatusUnauthorized {
+		t.Fatalf("kill without a token = %d, want 401", code)
+	}
+	eventually(t, 20*time.Second, "all nodes running", func() error {
+		for i := 0; i < 3; i++ {
+			if s := nodeState(i); s != "running" {
+				return fmt.Errorf("node %d is %q", i, s)
+			}
+		}
+		return nil
+	})
+	// The unauthenticated kill above must not have done anything.
+	if s := nodeState(1); s != "running" {
+		t.Fatalf("a refused kill took node 2 to %q", s)
+	}
+
+	// Kill the founder through the API: the console must stay up and keep
+	// reaching the cluster through the survivors.
+	if code, m := call("POST", "/api/nodes/"+node(0)+"/kill", true); code != 200 {
+		t.Fatalf("kill founder = %d %v", code, m)
+	}
+	if s := nodeState(0); s != "killed" {
+		t.Fatalf("founder is %q after kill", s)
+	}
+	eventually(t, 30*time.Second, "console reaches the cluster with the founder down", func() error {
+		code, m := call("GET", "/api/topology", false)
+		if code != 200 {
+			return fmt.Errorf("topology status %d", code)
+		}
+		if _, ok := m["nodes"]; !ok {
+			return fmt.Errorf("topology says %v (console is not reaching a live node yet)", m)
+		}
+		return nil
+	})
+
+	// Conflicts are reported, not hidden.
+	if code, _ := call("POST", "/api/nodes/"+node(0)+"/kill", true); code != http.StatusConflict {
+		t.Fatalf("killing an already-killed node = %d, want 409", code)
+	}
+	if code, _ := call("POST", "/api/nodes/127.0.0.1:1/kill", true); code != http.StatusNotFound {
+		t.Fatalf("killing an unknown node = %d, want 404", code)
+	}
+
+	// Bring it back.
+	if code, m := call("POST", "/api/nodes/"+node(0)+"/start", true); code != 200 {
+		t.Fatalf("restart founder = %d %v", code, m)
+	}
+	eventually(t, 10*time.Second, "founder running again", func() error {
+		if s := nodeState(0); s != "running" {
+			return fmt.Errorf("founder is %q", s)
+		}
+		return nil
+	})
 }

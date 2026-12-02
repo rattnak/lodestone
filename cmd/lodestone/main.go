@@ -73,7 +73,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
   lodestone serve     -data <dir> [-addr :7437]
   lodestone cluster   -data <dir> -addr <host:port> [-bootstrap | -seeds <addrs>]
-  lodestone cluster-local [-nodes 3] [-data ./local-cluster] [-base-port 7601]
+  lodestone cluster-local [-nodes 3] [-data ./local-cluster] [-base-port 7601] [-dashboard 127.0.0.1:8437 [-admin]]
   lodestone dashboard -server <host:port> [-addr :8437]
   lodestone ingest    -data <dir> -server <host:port> [-sources wikipedia,hackernews]
   lodestone search    -file <texts.txt> -query "..." [-k 5] [-ollama URL] [-model NAME]
@@ -85,7 +85,9 @@ node with -bootstrap, then add more with -seeds pointing at a running node.
 
 cluster-local runs a whole cluster on this machine — one child process per
 node, supervised so each can be killed and restarted — and stops them all on
-Ctrl-C. Logs go to <data>/logs.
+Ctrl-C. Logs go to <data>/logs. With -dashboard it also serves the web console;
+adding -admin lets the console kill and restart nodes (loopback only, guarded by
+a token printed as a link at startup).
 
 dashboard serves the live web console (telemetry + search) over HTTP, bridging
 the node's gRPC API to the browser. Open http://localhost:8437.

@@ -12,6 +12,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rattnak/lodestone/internal/client"
+	"github.com/rattnak/lodestone/internal/embed"
+	"github.com/rattnak/lodestone/internal/gateway"
 	"github.com/rattnak/lodestone/internal/supervisor"
 )
 
@@ -95,9 +98,31 @@ func runClusterLocal(args []string) error {
 	basePort := fs.Int("base-port", 7601, "port of the first node; the rest follow")
 	partitions := fs.Int("partitions", 8, "partition count")
 	rf := fs.Int("rf", 3, "replication factor")
+	dash := fs.String("dashboard", "", "also serve the web console on this address (e.g. 127.0.0.1:8437)")
+	admin := fs.Bool("admin", false, "enable node kill/start in the console (needs -dashboard; loopback only)")
+	ollamaURL := fs.String("ollama", embed.DefaultBaseURL, "Ollama base URL (for text search)")
+	model := fs.String("model", embed.DefaultModel, "embedding model")
+	noEmbed := fs.Bool("no-embed", false, "disable text search (vector-only)")
 	fs.Parse(args)
 	if *nodes < 1 {
 		return fmt.Errorf("-nodes must be at least 1")
+	}
+	// Refuse unsafe or unusable console settings before starting a single
+	// process, so a typo does not leave a cluster running with no console.
+	if *dash != "" {
+		l, err := net.Listen("tcp", *dash)
+		if err != nil {
+			return fmt.Errorf("-dashboard %s: %w", *dash, err)
+		}
+		l.Close()
+	}
+	if *admin {
+		if *dash == "" {
+			return fmt.Errorf("-admin needs -dashboard: the controls live in the console")
+		}
+		if err := gateway.ValidateAdminAddr(*dash); err != nil {
+			return err
+		}
 	}
 
 	exe, err := os.Executable()
@@ -133,8 +158,66 @@ func runClusterLocal(args []string) error {
 	for _, st := range sup.Status() {
 		fmt.Fprintf(os.Stderr, "  %s  pid %d\n", st.Addr, st.PID)
 	}
+	if *dash != "" {
+		if err := serveLocalConsole(ctx, sup, specs, *dash, *admin, embedderFor(*noEmbed, *ollamaURL, *model)); err != nil {
+			return err
+		}
+	}
 	fmt.Fprintf(os.Stderr, "press Ctrl-C to stop all nodes\n")
 	<-ctx.Done()
 	fmt.Fprintln(os.Stderr, "stopping nodes...")
+	return nil
+}
+
+func embedderFor(disabled bool, url, model string) embed.Embedder {
+	if disabled {
+		return nil
+	}
+	return embed.NewClient(url, model)
+}
+
+// serveLocalConsole runs the web console in this process, pointed at every
+// node so it keeps working while nodes are killed. With admin set it also
+// exposes the supervisor as the node controller, behind a fresh token that is
+// printed once as a URL fragment: fragments are never sent to a server or
+// written to an access log, and the page strips it after reading it.
+func serveLocalConsole(ctx context.Context, sup *supervisor.Supervisor, specs []supervisor.NodeSpec,
+	addr string, admin bool, embedder embed.Embedder) error {
+	addrs := make([]string, len(specs))
+	for i, s := range specs {
+		addrs[i] = s.Addr
+	}
+	cl, err := client.DialAny(addrs...)
+	if err != nil {
+		return err
+	}
+	gw := gateway.New(cl, embedder)
+
+	url := "http://" + addr + "/"
+	if admin {
+		token, err := gateway.NewAdminToken()
+		if err != nil {
+			return err
+		}
+		err = gw.EnableAdmin(gateway.AdminConfig{
+			Token: token, Controller: sup,
+			Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) },
+		})
+		if err != nil {
+			return err
+		}
+		url += "#token=" + token
+	}
+	go func() {
+		if err := gw.Serve(ctx, addr); err != nil {
+			fmt.Fprintln(os.Stderr, "console:", err)
+		}
+		cl.Close()
+	}()
+	if admin {
+		fmt.Fprintf(os.Stderr, "console with node controls (this link carries the admin token; keep it private):\n  %s\n", url)
+	} else {
+		fmt.Fprintf(os.Stderr, "console: %s\n", url)
+	}
 	return nil
 }
