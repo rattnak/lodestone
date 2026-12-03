@@ -22,6 +22,7 @@
   :root[data-theme="light"]{ --ground:#eef1f0;--surface:#fff;--surface-2:#e6eae9;--inset:#f4f6f5;--ink:#15201e;--ink-dim:#576965;--ink-faint:#8a9a95;--line:#d8dedc;--line-strong:#c2cac7;--lode:#a9602a;--lode-bright:#c57c38;--field:#15808f;--good:#3c9560;--warn:#b5832a;--crit:#bd4a39; }
   :root[data-theme="dark"]{ --ground:#0c1215;--surface:#131b1f;--surface-2:#1a242a;--inset:#0e161a;--ink:#e8eeec;--ink-dim:#93a4a9;--ink-faint:#64767c;--line:#243139;--line-strong:#324149;--lode:#d9904c;--lode-bright:#eda75d;--field:#4ec4d4;--good:#53bb7c;--warn:#d8a954;--crit:#d96353; }
   *{box-sizing:border-box}
+  [hidden]{display:none!important}
   body{margin:0;background:var(--ground);color:var(--ink);font-family:var(--sans);line-height:1.5;-webkit-font-smoothing:antialiased}
   .wrap{max-width:1120px;margin:0 auto;padding:0 20px 64px}
   header{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--ground) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
@@ -94,6 +95,24 @@
   .pill.leader{color:var(--good);background:color-mix(in srgb,var(--good) 15%,transparent)}
   .pill.follower{color:var(--field);background:color-mix(in srgb,var(--field) 14%,transparent)}
   .pill.candidate{color:var(--warn);background:color-mix(in srgb,var(--warn) 16%,transparent)}
+  .pill.running{color:var(--good);background:color-mix(in srgb,var(--good) 15%,transparent)}
+  .pill.killed,.pill.crashed{color:var(--crit);background:color-mix(in srgb,var(--crit) 15%,transparent)}
+  .pill.stopped{color:var(--ink-faint);background:color-mix(in srgb,var(--ink-faint) 15%,transparent)}
+  .events{margin-top:14px;display:flex;flex-direction:column;gap:4px;min-height:0}
+  .events .ev{font:500 11px/1.5 var(--mono);color:var(--ink-dim)}
+  .events .ev .evt{color:var(--ink-faint);margin-right:8px;font-variant-numeric:tabular-nums}
+  .events .ev.warn{color:var(--warn)}
+  .events .ev.good{color:var(--good)}
+  .btn{font:600 10px/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;cursor:pointer;color:var(--ink);background:var(--inset);border:1px solid var(--line-strong);border-radius:7px;padding:7px 11px}
+  .btn:hover{border-color:var(--ink-faint)}
+  .btn:focus-visible{outline:2px solid color-mix(in srgb,var(--lode) 55%,transparent);outline-offset:1px}
+  .btn:disabled{opacity:.5;cursor:default}
+  .btn.danger{color:var(--crit);border-color:color-mix(in srgb,var(--crit) 50%,var(--line))}
+  .btn.danger.armed{color:#fff;background:var(--crit);border-color:var(--crit)}
+  .tokenform{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+  .tokenform input{flex:1;min-width:220px;font:500 13px/1 var(--mono);color:var(--ink);background:var(--inset);border:1px solid var(--line-strong);border-radius:9px;padding:10px 12px}
+  .tokenform input:focus{outline:2px solid color-mix(in srgb,var(--lode) 55%,transparent);outline-offset:1px;border-color:var(--lode)}
+  .hint{font:500 11px/1.5 var(--mono);color:var(--ink-faint);margin:6px 0 0}
   .foot{margin-top:26px;font:500 11px/1.6 var(--mono);color:var(--ink-faint)}
   .foot b{color:var(--ink-dim);font-weight:600}
   @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -170,6 +189,20 @@
         <tbody id="raft-body"></tbody>
       </table>
     </div>
+    <div class="events" id="events" aria-live="polite"></div>
+  </section>
+
+  <section class="panel" style="margin-top:16px" id="nodes-panel" hidden>
+    <div class="phead"><h2>Nodes</h2><span class="note" id="nodes-note">node controls</span></div>
+    <form class="tokenform" id="tokenform" hidden>
+      <input id="tokeninput" type="password" placeholder="Admin token" autocomplete="off" spellcheck="false" aria-label="Admin token">
+      <button type="submit" class="btn">Unlock</button>
+    </form>
+    <p class="hint" id="tokenhint" hidden>Controls are locked. Paste the token printed when the cluster started, or open the link it printed.</p>
+    <table class="rtable" id="node-table" hidden>
+      <thead><tr><th>Node</th><th>State</th><th>PID</th><th>Leads</th><th></th></tr></thead>
+      <tbody id="node-body"></tbody>
+    </table>
   </section>
 
   <section class="panel" style="margin-top:16px">
@@ -372,7 +405,7 @@
       if (d.standalone){ topo=null; $("#topo-note").textContent="standalone node — no partitions"; $("#ringwrap").style.display="none"; }
       else { topo=d; $("#ringwrap").style.display="flex";
         $("#topo-note").textContent = `${d.partitions} partitions · ${d.nodes.length} node(s) · this node hosts ${d.groups.length}`;
-        renderTopo(); }
+        trackElections(d.groups); renderTopo(); }
     } catch(_){ $("#topo-note").textContent="topology unavailable"; }
     setTimeout(pollTopo, 2000);
   }
@@ -413,6 +446,97 @@
   function cssVar(v){ return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
   function fmt(n){ n=Number(n)||0; return n>=1e6?(n/1e6).toFixed(2)+"M":n>=1e3?(n/1e3).toFixed(1)+"k":String(n); }
   function esc(s){ const d=document.createElement("div"); d.textContent=s; return d.innerHTML; }
+
+  // --- elections: say so when a partition changes or loses its leader ---
+  const lastGroup = {};   // partition id -> {leader, term}, as last seen
+  const events = [];
+  function trackElections(groups){
+    groups.forEach(g => {
+      const prev = lastGroup[g.id];
+      if (prev){
+        if (!g.leader && prev.leader) addEvent(`p${g.id}: lost leader ${prev.leader} — electing…`, "warn");
+        else if (g.leader && g.leader !== prev.leader) addEvent(`p${g.id}: new leader ${g.leader} (term ${g.term})`, "good");
+      }
+      lastGroup[g.id] = { leader:g.leader, term:g.term };
+    });
+  }
+  function addEvent(text, kind){
+    events.unshift({ t:new Date(), text, kind });
+    if (events.length > 6) events.pop();
+    $("#events").innerHTML = events.map(e => `<div class="ev ${e.kind}"><span class="evt">${e.t.toLocaleTimeString()}</span>${esc(e.text)}</div>`).join("");
+  }
+
+  // --- node controls (only present when the gateway runs with -admin) ---
+  // The token is held in memory only: never in storage, never in a URL the
+  // server sees. If it arrives in the link's #fragment it is read once and the
+  // fragment is removed from the address bar.
+  let adminToken = null, adminMode = "unknown";   // unknown | off | locked | open
+  let nodes = [], armed = null, busy = false;
+  (function takeFragmentToken(){
+    const m = location.hash.match(/(?:^#|&)token=([0-9a-fA-F]+)/);
+    if (m){ adminToken = m[1]; history.replaceState(null, "", location.pathname + location.search); }
+  })();
+
+  async function refreshNodes(){
+    try {
+      const res = await fetch("/api/nodes", { headers: adminToken ? { Authorization:"Bearer "+adminToken } : {} });
+      if (res.status === 404){ adminMode = "off"; }
+      else if (res.status === 401){
+        if (adminToken) $("#nodes-note").textContent = "token rejected";
+        adminToken = null; adminMode = "locked";
+      } else if (res.ok){ nodes = (await res.json()).nodes || []; adminMode = "open"; $("#nodes-note").textContent = "node controls"; }
+    } catch(_){ /* gateway unreachable; keep the last view */ }
+    renderNodes();
+  }
+  function leadsOf(addr){
+    if (!topo) return "—";
+    const ids = topo.groups.filter(g => g.leader === addr).map(g => "p"+g.id);
+    return ids.length ? ids.join(" ") : "—";
+  }
+  function renderNodes(){
+    const panel = $("#nodes-panel");
+    panel.hidden = adminMode === "off" || adminMode === "unknown";
+    $("#tokenform").hidden = adminMode !== "locked";
+    $("#tokenhint").hidden = adminMode !== "locked";
+    $("#node-table").hidden = adminMode !== "open";
+    if (adminMode !== "open") return;
+    $("#node-body").innerHTML = nodes.map(n => {
+      const running = n.state === "running";
+      const isArmed = armed && armed.id === n.id && armed.until > Date.now();
+      const btn = running
+        ? `<button class="btn danger${isArmed?" armed":""}" data-id="${esc(n.id)}" data-verb="kill"${busy?" disabled":""}>${isArmed?"Confirm kill":"Kill"}</button>`
+        : `<button class="btn" data-id="${esc(n.id)}" data-verb="start"${busy?" disabled":""}>Start</button>`;
+      return `<tr><td class="p">${esc(n.addr)}</td><td><span class="pill ${esc(n.state)}">${esc(n.state)}</span></td><td>${n.pid||"—"}</td><td>${esc(leadsOf(n.addr))}</td><td>${btn}</td></tr>`;
+    }).join("");
+  }
+  async function nodeAction(id, verb){
+    busy = true; armed = null; renderNodes();
+    try {
+      const res = await fetch(`/api/nodes/${encodeURIComponent(id)}/${verb}`, { method:"POST", headers:{ Authorization:"Bearer "+adminToken } });
+      const d = await res.json().catch(() => ({}));
+      $("#nodes-note").textContent = res.ok ? `${verb === "kill" ? "killed" : "started"} ${id}` : (d.error || `${verb} failed (${res.status})`);
+      if (res.ok) addEvent(`${verb === "kill" ? "killed" : "started"} node ${id}`, verb === "kill" ? "warn" : "good");
+    } catch(err){ $("#nodes-note").textContent = "request failed: " + err; }
+    busy = false;
+    await refreshNodes();
+  }
+  $("#node-body").addEventListener("click", e => {
+    const b = e.target.closest("button[data-verb]"); if (!b || busy) return;
+    const id = b.dataset.id, verb = b.dataset.verb;
+    if (verb === "kill"){
+      // Two-step, inline: a modal browser dialog would block the page and any automation.
+      if (armed && armed.id === id && armed.until > Date.now()){ nodeAction(id, verb); }
+      else { armed = { id, until: Date.now() + 3000 }; renderNodes(); setTimeout(renderNodes, 3100); }
+    } else { nodeAction(id, verb); }
+  });
+  $("#tokenform").addEventListener("submit", e => {
+    e.preventDefault();
+    const v = $("#tokeninput").value.trim(); if (!v) return;
+    adminToken = v; $("#tokeninput").value = ""; refreshNodes();
+  });
+  // Poll only while unlocked. A locked page asks again when a token is
+  // submitted; polling without one would just fill the audit log with refusals.
+  refreshNodes().then(() => { if (adminMode !== "off") setInterval(() => { if (adminMode === "open") refreshNodes(); }, 2000); });
 
   setRange(rangeKey); connect(); loadHistory(); pollTopo();
 })();
