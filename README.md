@@ -52,6 +52,9 @@ the point:
   key-value register under concurrent load and leader-killing faults, verified
   with [porcupine](https://github.com/anishathalye/porcupine), with a negative
   control proving the check isn't vacuous.
+- **Failover drill** (`cmd/lodestone`) — three real node processes under load,
+  the leader SIGKILLed and restarted twice, and the recorded history checked for
+  linearizability; it also asserts the cluster kept serving during each outage.
 - **Reference-model fuzzing** throughout — thousands of random operations
   mirrored against a plain Go map, with random flushes, compactions, and
   reopens, asserting agreement.
@@ -72,6 +75,10 @@ go run ./cmd/lodestone cluster -addr 127.0.0.1:7603 -data ./n3 -seeds 127.0.0.1:
 
 # the live console  →  http://localhost:8437
 go run ./cmd/lodestone dashboard -server 127.0.0.1:7601
+
+# or: a supervised local cluster with the console and node kill/restart controls
+go run ./cmd/lodestone cluster-local -nodes 3 -dashboard 127.0.0.1:8437 -admin
+# open the link it prints; the controls are loopback-only and token-guarded
 
 # stream live data in
 go run ./cmd/lodestone ingest -data ./ingest -server 127.0.0.1:7601 \
