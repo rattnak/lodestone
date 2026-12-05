@@ -222,3 +222,68 @@ func TestSchemaEvolution(t *testing.T) {
 		t.Fatalf("unknown fields dropped: %d bytes -> %d", len(wire), len(rewire))
 	}
 }
+
+// TestServeStopRace stops a server while Serve is still starting up. Serve
+// used to assign the gRPC server that Stop reads, so under -race this failed.
+func TestServeStopRace(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		s, err := New(t.TempDir(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lis, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- s.Serve(lis) }()
+		if err := s.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Serve did not return after Stop")
+		}
+	}
+}
+
+// TestStopWithOpenTelemetryStream: a dashboard keeps WatchTelemetry open
+// forever. Stop used to wait for it, so SIGTERM hung until the client left.
+func TestStopWithOpenTelemetryStream(t *testing.T) {
+	old := stopGrace
+	stopGrace = 200 * time.Millisecond
+	defer func() { stopGrace = old }()
+
+	srv, err := New(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lis := bufconn.Listen(1 << 20)
+	go srv.Serve(lis)
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	stream, err := pb.NewLodestoneClient(conn).WatchTelemetry(context.Background(), &pb.WatchTelemetryRequest{IntervalMs: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- srv.Stop() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop hung with a telemetry stream open")
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/rattnak/lodestone/internal/grpcstop"
 	"github.com/rattnak/lodestone/internal/index"
 	"github.com/rattnak/lodestone/internal/raft"
 	"github.com/rattnak/lodestone/internal/server/pb"
@@ -46,40 +47,53 @@ type ClusterServer struct {
 	node *Node
 	gs   *grpc.Server
 
+	stopOnce sync.Once
+	stopErr  error
+
 	mu     sync.Mutex
 	admin  map[string]pb.ClusterAdminClient
 	rawAdm map[string]*grpc.ClientConn
 }
 
 func NewClusterServer(node *Node) *ClusterServer {
-	return &ClusterServer{
+	s := &ClusterServer{
 		node:   node,
+		gs:     grpc.NewServer(),
 		admin:  map[string]pb.ClusterAdminClient{},
 		rawAdm: map[string]*grpc.ClientConn{},
 	}
+	// Registered here rather than in Serve so Stop can run while Serve is
+	// still starting without racing on s.gs.
+	pb.RegisterLodestoneServer(s.gs, s)
+	pb.RegisterRaftTransportServer(s.gs, s)
+	pb.RegisterClusterAdminServer(s.gs, s)
+	return s
 }
 
 // Serve registers all services on a gRPC server bound to lis and starts the
 // node's background loops.
 func (s *ClusterServer) Serve(lis net.Listener) error {
-	s.gs = grpc.NewServer()
-	pb.RegisterLodestoneServer(s.gs, s)
-	pb.RegisterRaftTransportServer(s.gs, s)
-	pb.RegisterClusterAdminServer(s.gs, s)
 	s.node.Run()
 	return s.gs.Serve(lis)
 }
 
+// stopGrace is how long Stop lets in-flight RPCs finish before cutting off
+// long-lived streams such as telemetry.
+var stopGrace = 5 * time.Second
+
+// Stop shuts the server and its node down. It is safe to call more than once;
+// later calls return the first call's result.
 func (s *ClusterServer) Stop() error {
-	if s.gs != nil {
-		s.gs.GracefulStop()
-	}
-	s.mu.Lock()
-	for _, c := range s.rawAdm {
-		c.Close()
-	}
-	s.mu.Unlock()
-	return s.node.Close()
+	s.stopOnce.Do(func() {
+		grpcstop.Within(s.gs, stopGrace)
+		s.mu.Lock()
+		for _, c := range s.rawAdm {
+			c.Close()
+		}
+		s.mu.Unlock()
+		s.stopErr = s.node.Close()
+	})
+	return s.stopErr
 }
 
 // JoinSeeds contacts a seed node to learn the current member list and
