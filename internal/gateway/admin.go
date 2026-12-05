@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rattnak/lodestone/internal/supervisor"
 )
@@ -31,6 +33,8 @@ type AdminConfig struct {
 	// Logf, if set, receives one line per admin request that reached the
 	// controller (the audit trail) and per rejected request.
 	Logf func(format string, args ...any)
+
+	now func() time.Time // test hook for the lockout clock
 }
 
 // EnableAdmin registers the admin routes on this gateway. It may be called at
@@ -46,7 +50,11 @@ func (g *Gateway) EnableAdmin(cfg AdminConfig) (err error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	a := &adminAPI{token: []byte(cfg.Token), ctl: cfg.Controller, logf: logf}
+	now := cfg.now
+	if now == nil {
+		now = time.Now
+	}
+	a := &adminAPI{token: []byte(cfg.Token), ctl: cfg.Controller, logf: logf, limit: &failLimiter{now: now}}
 
 	// ServeMux panics on a duplicate pattern; report that as an error.
 	defer func() {
@@ -64,9 +72,10 @@ type adminAPI struct {
 	token []byte
 	ctl   NodeController
 	logf  func(string, ...any)
+	limit *failLimiter
 }
 
-// guard applies, in order: loopback-only, same-origin, then the token. Every
+// guard applies, in order: loopback-only, same-origin, lockout, then the token. Every
 // refusal is logged; none of them reaches the controller.
 func (a *adminAPI) guard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -82,12 +91,25 @@ func (a *adminAPI) guard(next http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin requests are not allowed"})
 			return
 		}
+		if locked, wait := a.limit.locked(); locked {
+			secs := int(wait/time.Second) + 1
+			a.logf("admin: refused %s %s: locked out for %ds after repeated bad tokens", r.Method, r.URL.Path, secs)
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many bad tokens; try again later"})
+			return
+		}
 		if !a.authorized(r) {
+			// A request with no credentials at all is not a guess, so it
+			// does not count toward a lockout.
+			if r.Header.Get("Authorization") != "" && a.limit.fail() {
+				a.logf("admin: locking out for %s after %d bad tokens in a row", tokenLockout, maxTokenFailures)
+			}
 			a.logf("admin: refused %s %s: bad or missing token", r.Method, r.URL.Path)
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "missing or invalid admin token"})
 			return
 		}
+		a.limit.succeed()
 		next(w, r)
 	}
 }

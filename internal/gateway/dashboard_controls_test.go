@@ -76,3 +76,19 @@ func TestDashboardDoesNotPollWhileLocked(t *testing.T) {
 		t.Fatal("the node poll is not gated on the controls being unlocked")
 	}
 }
+
+func TestDashboardExplainsAdminLockout(t *testing.T) {
+	// A 429 from the admin API must be shown, not swallowed, and must not
+	// throw away a token that may be correct.
+	i := strings.Index(dashboardHTML, "res.status === 429")
+	if i < 0 {
+		t.Fatal("dashboard does not handle a 429 from /api/nodes")
+	}
+	branch := dashboardHTML[i : i+400]
+	if !strings.Contains(branch, "Retry-After") {
+		t.Error("lockout message does not use Retry-After")
+	}
+	if strings.Contains(branch, "adminToken = null") {
+		t.Error("a lockout must not discard the token")
+	}
+}
