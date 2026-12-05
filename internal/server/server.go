@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/rattnak/lodestone/internal/doc"
+	"github.com/rattnak/lodestone/internal/grpcstop"
 	"github.com/rattnak/lodestone/internal/index"
 	"github.com/rattnak/lodestone/internal/server/pb"
 	"github.com/rattnak/lodestone/internal/storage"
@@ -79,9 +80,13 @@ func (s *Server) Serve(lis net.Listener) error {
 	return s.gs.Serve(lis)
 }
 
+// stopGrace is how long Stop lets in-flight RPCs finish before cutting off
+// whatever is left, such as a telemetry stream a dashboard keeps open.
+var stopGrace = 5 * time.Second
+
 // Stop drains in-flight RPCs, stops the gRPC server, and closes the engine.
 func (s *Server) Stop() error {
-	s.gs.GracefulStop()
+	grpcstop.Within(s.gs, stopGrace)
 	return s.db.Close()
 }
 

@@ -312,3 +312,33 @@ func TestClusterJoinAndRebalance(t *testing.T) {
 	}
 	_ = ctx
 }
+
+// TestStopWithOpenTelemetryStream: Stop must not wait for a dashboard's
+// never-ending telemetry stream.
+func TestStopWithOpenTelemetryStream(t *testing.T) {
+	old := stopGrace
+	stopGrace = 200 * time.Millisecond
+	defer func() { stopGrace = old }()
+
+	tc := startCluster(t, 1, 2, 1)
+	var addr string
+	for a := range tc.servers {
+		addr = a
+	}
+	cl, closeConn := tc.client(addr)
+	defer closeConn()
+	stream, err := cl.WatchTelemetry(context.Background(), &pb.WatchTelemetryRequest{IntervalMs: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { tc.servers[addr].Stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop hung with a telemetry stream open")
+	}
+}
