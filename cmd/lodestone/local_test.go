@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -132,6 +133,13 @@ func eventually(t *testing.T, timeout time.Duration, what string, f func() error
 // the supervisor, kills one, checks the survivors keep serving every key, then
 // restarts it and checks it rejoins and sees the data written while it was
 // down. It is the end-to-end proof that the restart arguments actually work.
+// launchRecord is one process launch seen by a test's argument builder.
+type launchRecord struct {
+	id      string
+	restart bool
+	args    []string
+}
+
 func TestLocalClusterSurvivesKillAndRestart(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the binary and runs a real 3-process cluster")
@@ -145,10 +153,19 @@ func TestLocalClusterSurvivesKillAndRestart(t *testing.T) {
 	}
 
 	specs := localSpecs(3, "127.0.0.1", freeBasePort(t, 3), filepath.Join(root, "data"))
+	// Record every launch. Whether a relaunched founder re-bootstraps cannot be
+	// seen from outcomes (a persisted group reopens the same either way), so
+	// the arguments each real process was started with are what is checked.
+	var launchMu sync.Mutex
+	var launches []launchRecord
 	launcher := supervisor.ExecLauncher{
 		Binary: bin,
 		Args: func(spec supervisor.NodeSpec, restart bool) []string {
-			return localArgs(specs, spec, restart, 4, 3)
+			args := localArgs(specs, spec, restart, 4, 3)
+			launchMu.Lock()
+			launches = append(launches, launchRecord{id: spec.ID, restart: restart, args: args})
+			launchMu.Unlock()
+			return args
 		},
 		LogDir: filepath.Join(root, "logs"),
 	}
@@ -287,6 +304,34 @@ func TestLocalClusterSurvivesKillAndRestart(t *testing.T) {
 		eventually(t, 30*time.Second, tag+": cluster accepts writes again", func() error {
 			return put(c1, "settle", tag)
 		})
+	}
+
+	// Founder and joiners each launched twice (initial + restart). Only the
+	// founder's first launch may bootstrap; every relaunch must be a rejoin.
+	launchMu.Lock()
+	defer launchMu.Unlock()
+	if len(launches) != 5 {
+		t.Fatalf("recorded %d launches, want 5 (3 initial + 2 restarts): %+v", len(launches), launches)
+	}
+	for i, l := range launches {
+		bootstraps := slices.Contains(l.args, "-bootstrap")
+		switch {
+		case i == 0:
+			if l.restart || !bootstraps {
+				t.Errorf("first launch of the founder = %+v, want a bootstrap", l)
+			}
+		case bootstraps:
+			t.Errorf("launch %d (%s, restart=%v) bootstrapped: %v", i, l.id, l.restart, l.args)
+		}
+	}
+	restarts := 0
+	for _, l := range launches {
+		if l.restart {
+			restarts++
+		}
+	}
+	if restarts != 2 {
+		t.Errorf("%d launches were marked restart, want 2: the supervisor must tell the launcher a relaunch is one", restarts)
 	}
 }
 
