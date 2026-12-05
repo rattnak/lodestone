@@ -45,7 +45,10 @@ func New(dataDir string, opts *storage.Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{db: db, ix: index.New(index.Options{})}
+	// The gRPC server is created here, once, so Serve and Stop never race on
+	// the field: Stop may legitimately run while Serve is still starting.
+	s := &Server{db: db, ix: index.New(index.Options{}), gs: grpc.NewServer()}
+	pb.RegisterLodestoneServer(s.gs, s)
 
 	seq, errCheck := db.All()
 	for k, v := range seq {
@@ -70,18 +73,15 @@ func New(dataDir string, opts *storage.Options) (*Server, error) {
 	return s, nil
 }
 
-// Serve starts the gRPC server on lis and blocks until Stop.
+// Serve starts the gRPC server on lis and blocks until Stop. If Stop already
+// ran, Serve returns grpc.ErrServerStopped.
 func (s *Server) Serve(lis net.Listener) error {
-	s.gs = grpc.NewServer()
-	pb.RegisterLodestoneServer(s.gs, s)
 	return s.gs.Serve(lis)
 }
 
 // Stop drains in-flight RPCs, stops the gRPC server, and closes the engine.
 func (s *Server) Stop() error {
-	if s.gs != nil {
-		s.gs.GracefulStop()
-	}
+	s.gs.GracefulStop()
 	return s.db.Close()
 }
 

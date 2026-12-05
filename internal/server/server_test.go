@@ -222,3 +222,28 @@ func TestSchemaEvolution(t *testing.T) {
 		t.Fatalf("unknown fields dropped: %d bytes -> %d", len(wire), len(rewire))
 	}
 }
+
+// TestServeStopRace stops a server while Serve is still starting up. Serve
+// used to assign the gRPC server that Stop reads, so under -race this failed.
+func TestServeStopRace(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		s, err := New(t.TempDir(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lis, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- s.Serve(lis) }()
+		if err := s.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Serve did not return after Stop")
+		}
+	}
+}
