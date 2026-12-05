@@ -138,19 +138,36 @@ instantly and minted another pending write: 130 to 216 of them
 in two runs, enough to make porcupine time out. Backing off after a
 failure keeps the history checkable without weakening what is asserted.
 
-### Rough edges
+### Rough edges, and what became of them
 
-Found while building this, not fixed here:
+Found while building this. They were written up unfixed at first and fixed
+afterwards, each with a test that fails without the fix.
 
-- `Server.Serve` assigns its gRPC server on its own goroutine while `Stop` reads
-  it with no lock. `-race` catches it if `Stop` runs immediately after start; if
-  `Stop` wins the race it skips the graceful stop and closes the database before
-  `Serve` begins.
-- A node sent SIGTERM does not exit while a `WatchTelemetry` stream is open,
-  because `GracefulStop` waits for streams to end, and a telemetry stream never
-  does. It stops listening but keeps feeding its watchers until it is killed.
-  The supervisor's shutdown escalates from SIGTERM to SIGKILL after a grace
-  period for this reason.
-- The integration test shows kill and restart work for both a follower and the
-  founder, but it passes even if the founder re-bootstraps on restart, so "a
-  relaunch never bootstraps" is pinned only by tests on the arguments.
+- **`Serve` and `Stop` raced.** `Server.Serve` assigned its gRPC server on its
+  own goroutine while `Stop` read it with no lock, so stopping a server that was
+  still starting tripped `-race` and could skip the graceful stop. The gRPC
+  server is now built in the constructor (`Server` and `ClusterServer`, which
+  had the same shape). This was also the cause of one gateway test that failed
+  once and could not be reproduced: under CPU load and `-race` the same failure
+  appears within a few dozen runs, and its stack points at `Stop`'s read of that
+  field. `ClusterServer.Stop` is also safe to call twice now; a second call used
+  to panic with "close of closed channel".
+- **SIGTERM hung while a dashboard was attached.** `GracefulStop` waits for
+  every RPC, and a `WatchTelemetry` stream never ends by itself. `grpcstop.Within`
+  now lets in-flight RPCs finish for five seconds and then cuts off whatever is
+  left. A node with a dashboard attached takes about five seconds to exit. The
+  supervisor's SIGKILL escalation stays as the backstop.
+- **The integration test could not see a founder re-bootstrap.** A persisted
+  group reopens the same way either way, so no outcome differs. The test now
+  records the arguments of every real launch and asserts that only the founder's
+  first launch bootstraps and that the supervisor marks relaunches as restarts.
+  Making the supervisor lose that flag, which used to pass, now fails it.
+- **Failed admin tokens were unlimited.** Five wrong tokens in a row now lock
+  the admin API for 30 seconds, correct token included, so guessing cannot
+  continue through the lockout. A request with no credentials does not count,
+  and neither does one refused for being cross-origin or non-loopback, so a web
+  page cannot lock the operator out. A local process still can; that is accepted
+  because it could already reach the nodes directly.
+
+Still open: the data API has no authentication, and everything runs on one
+machine.
