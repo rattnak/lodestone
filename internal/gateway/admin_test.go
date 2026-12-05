@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/rattnak/lodestone/internal/supervisor"
 )
@@ -136,7 +137,6 @@ func TestAdminIsOffByDefault(t *testing.T) {
 }
 
 func TestAdminRequiresToken(t *testing.T) {
-	gw, ctl, _ := adminGateway(t, "n1")
 	cases := map[string]map[string]string{
 		"no header":      nil,
 		"wrong token":    {"Authorization": "Bearer " + strings.Repeat("x", len(testToken))},
@@ -148,6 +148,9 @@ func TestAdminRequiresToken(t *testing.T) {
 		"lowercase word": {"Authorization": "bearer " + testToken},
 	}
 	for name, hdr := range cases {
+		// A fresh gateway per case: seven bad tokens in a row would otherwise
+		// trip the lockout, which has its own tests below.
+		gw, ctl, _ := adminGateway(t, "n1")
 		rec := do(gw, "POST", "/api/nodes/n1/kill", local, hdr)
 		if rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s: status %d, want 401", name, rec.Code)
@@ -155,9 +158,98 @@ func TestAdminRequiresToken(t *testing.T) {
 		if rec.Header().Get("WWW-Authenticate") == "" {
 			t.Errorf("%s: 401 without a WWW-Authenticate challenge", name)
 		}
+		if ctl.callCount() != 0 {
+			t.Fatalf("%s: a rejected request reached the controller: %v", name, ctl.calls)
+		}
+	}
+}
+
+// lockoutGateway is adminGateway with a controllable clock.
+func lockoutGateway(t *testing.T) (*Gateway, *fakeController, *time.Time) {
+	t.Helper()
+	gw := New(nil, nil)
+	ctl := newFakeController("n1")
+	clock := time.Unix(1_000_000, 0)
+	if err := gw.EnableAdmin(AdminConfig{Token: testToken, Controller: ctl, now: func() time.Time { return clock }}); err != nil {
+		t.Fatal(err)
+	}
+	return gw, ctl, &clock
+}
+
+func badToken() map[string]string { return map[string]string{"Authorization": "Bearer nope"} }
+
+func TestAdminLocksOutAfterRepeatedBadTokens(t *testing.T) {
+	gw, ctl, _ := lockoutGateway(t)
+	for i := 0; i < maxTokenFailures; i++ {
+		if rec := do(gw, "POST", "/api/nodes/n1/kill", local, badToken()); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: status %d, want 401", i+1, rec.Code)
+		}
+	}
+	// Locked: even the correct token is refused, or guessing could continue.
+	rec := do(gw, "POST", "/api/nodes/n1/kill", local, authed())
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("correct token during lockout: status %d, want 429", rec.Code)
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatal("429 without Retry-After")
 	}
 	if ctl.callCount() != 0 {
-		t.Fatalf("a rejected request reached the controller: %v", ctl.calls)
+		t.Fatalf("a locked-out request reached the controller: %v", ctl.calls)
+	}
+}
+
+func TestAdminLockoutExpires(t *testing.T) {
+	gw, ctl, clock := lockoutGateway(t)
+	for i := 0; i < maxTokenFailures; i++ {
+		do(gw, "POST", "/api/nodes/n1/kill", local, badToken())
+	}
+	*clock = clock.Add(tokenLockout - time.Second)
+	if rec := do(gw, "POST", "/api/nodes/n1/kill", local, authed()); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("1s before expiry: status %d, want 429", rec.Code)
+	}
+	*clock = clock.Add(2 * time.Second)
+	if rec := do(gw, "POST", "/api/nodes/n1/kill", local, authed()); rec.Code != http.StatusOK {
+		t.Fatalf("after the lockout: status %d, want 200", rec.Code)
+	}
+	if ctl.callCount() != 1 {
+		t.Fatalf("controller calls = %d, want 1", ctl.callCount())
+	}
+}
+
+func TestAdminGoodTokenResetsFailureStreak(t *testing.T) {
+	gw, _, _ := lockoutGateway(t)
+	for round := 0; round < 3; round++ {
+		for i := 0; i < maxTokenFailures-1; i++ {
+			do(gw, "GET", "/api/nodes", local, badToken())
+		}
+		if rec := do(gw, "GET", "/api/nodes", local, authed()); rec.Code != http.StatusOK {
+			t.Fatalf("round %d: status %d, want 200 (the streak should have reset)", round, rec.Code)
+		}
+	}
+}
+
+func TestAdminMissingHeaderDoesNotCountTowardLockout(t *testing.T) {
+	gw, _, _ := lockoutGateway(t)
+	for i := 0; i < 3*maxTokenFailures; i++ {
+		if rec := do(gw, "GET", "/api/nodes", local, nil); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status %d, want 401", rec.Code)
+		}
+	}
+	if rec := do(gw, "GET", "/api/nodes", local, authed()); rec.Code != http.StatusOK {
+		t.Fatalf("a page with no token must not lock the operator out; got %d", rec.Code)
+	}
+}
+
+func TestAdminCrossOriginRequestsCannotTriggerLockout(t *testing.T) {
+	gw, _, _ := lockoutGateway(t)
+	for i := 0; i < 3*maxTokenFailures; i++ {
+		hdr := map[string]string{"Authorization": "Bearer nope", "Origin": "http://evil.example"}
+		if rec := do(gw, "POST", "/api/nodes/n1/kill", local, hdr); rec.Code != http.StatusForbidden {
+			t.Fatalf("status %d, want 403", rec.Code)
+		}
+	}
+	if rec := do(gw, "GET", "/api/nodes", local, authed()); rec.Code != http.StatusOK {
+		t.Fatalf("cross-origin noise locked the operator out: %d", rec.Code)
 	}
 }
 

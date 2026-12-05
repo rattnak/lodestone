@@ -484,6 +484,11 @@
       else if (res.status === 401){
         if (adminToken) $("#nodes-note").textContent = "token rejected";
         adminToken = null; adminMode = "locked";
+      } else if (res.status === 429){
+        // Locked out after repeated bad tokens. Keep the token (it may be
+        // right) and say how long to wait; the next poll retries.
+        const wait = res.headers.get("Retry-After");
+        $("#nodes-note").textContent = "too many bad tokens" + (wait ? ` — retry in ${wait}s` : "");
       } else if (res.ok){ nodes = (await res.json()).nodes || []; adminMode = "open"; $("#nodes-note").textContent = "node controls"; }
     } catch(_){ /* gateway unreachable; keep the last view */ }
     renderNodes();
