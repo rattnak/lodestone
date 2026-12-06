@@ -23,3 +23,7 @@ jobs:
         run: go test -count=1 -timeout 25m -run TestExtendedChaos ./internal/raft/
       - name: Linearizability under faults (10 runs)
         run: go test -race -count=10 -run TestLinearizable ./internal/cluster/
+      - name: Failover drill (real processes, leader killed, linearizability)
+        env:
+          LODESTONE_DRILL: "1" # per-PR CI skips this; see drill_test.go
+        run: go test -race -count=3 -timeout 10m -run TestFailoverDrill ./cmd/lodestone/

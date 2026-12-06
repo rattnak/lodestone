@@ -55,6 +55,8 @@ the point:
 - **Failover drill** (`cmd/lodestone`) — three real node processes under load,
   the leader SIGKILLed and restarted twice, and the recorded history checked for
   linearizability; it also asserts the cluster kept serving during each outage.
+  It runs locally with `go test ./...` and nightly in the torture job, but is
+  skipped in per-PR CI to keep that check fast.
 - **Reference-model fuzzing** throughout — thousands of random operations
   mirrored against a plain Go map, with random flushes, compactions, and
   reopens, asserting agreement.
