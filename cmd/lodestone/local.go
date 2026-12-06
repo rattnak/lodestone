@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rattnak/lodestone/internal/auth"
 	"github.com/rattnak/lodestone/internal/client"
 	"github.com/rattnak/lodestone/internal/embed"
 	"github.com/rattnak/lodestone/internal/gateway"
@@ -103,9 +104,14 @@ func runClusterLocal(args []string) error {
 	ollamaURL := fs.String("ollama", embed.DefaultBaseURL, "Ollama base URL (for text search)")
 	model := fs.String("model", embed.DefaultModel, "embedding model")
 	noEmbed := fs.Bool("no-embed", false, "disable text search (vector-only)")
+	loadToken := authFlag(fs)
 	fs.Parse(args)
 	if *nodes < 1 {
 		return fmt.Errorf("-nodes must be at least 1")
+	}
+	token, tokenPath, err := loadToken()
+	if err != nil {
+		return err
 	}
 	// Refuse unsafe or unusable console settings before starting a single
 	// process, so a typo does not leave a cluster running with no console.
@@ -133,7 +139,12 @@ func runClusterLocal(args []string) error {
 	launcher := supervisor.ExecLauncher{
 		Binary: exe,
 		Args: func(spec supervisor.NodeSpec, restart bool) []string {
-			return localArgs(specs, spec, restart, *partitions, *rf)
+			a := localArgs(specs, spec, restart, *partitions, *rf)
+			if tokenPath != "" {
+				// Each node reads the same file; the token never appears in argv.
+				a = append(a, "-auth-token-file", tokenPath)
+			}
+			return a
 		},
 		LogDir: filepath.Join(*data, "logs"),
 	}
@@ -159,7 +170,7 @@ func runClusterLocal(args []string) error {
 		fmt.Fprintf(os.Stderr, "  %s  pid %d\n", st.Addr, st.PID)
 	}
 	if *dash != "" {
-		if err := serveLocalConsole(ctx, sup, specs, *dash, *admin, embedderFor(*noEmbed, *ollamaURL, *model)); err != nil {
+		if err := serveLocalConsole(ctx, sup, specs, *dash, *admin, embedderFor(*noEmbed, *ollamaURL, *model), token); err != nil {
 			return err
 		}
 	}
@@ -182,12 +193,12 @@ func embedderFor(disabled bool, url, model string) embed.Embedder {
 // printed once as a URL fragment: fragments are never sent to a server or
 // written to an access log, and the page strips it after reading it.
 func serveLocalConsole(ctx context.Context, sup *supervisor.Supervisor, specs []supervisor.NodeSpec,
-	addr string, admin bool, embedder embed.Embedder) error {
+	addr string, admin bool, embedder embed.Embedder, dataToken string) error {
 	addrs := make([]string, len(specs))
 	for i, s := range specs {
 		addrs[i] = s.Addr
 	}
-	cl, err := client.DialAny(addrs...)
+	cl, err := client.DialAnyWith(addrs, auth.DialOption(dataToken))
 	if err != nil {
 		return err
 	}

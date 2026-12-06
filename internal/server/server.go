@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/rattnak/lodestone/internal/auth"
 	"github.com/rattnak/lodestone/internal/doc"
 	"github.com/rattnak/lodestone/internal/grpcstop"
 	"github.com/rattnak/lodestone/internal/index"
@@ -40,15 +41,28 @@ type Server struct {
 	searches atomic.Uint64
 }
 
+// Option configures a Server.
+type Option func(*options)
+
+type options struct{ token string }
+
+// WithAuthToken makes the server require "Authorization: Bearer <token>" on
+// every call. An empty token leaves the server open, as before.
+func WithAuthToken(token string) Option { return func(o *options) { o.token = token } }
+
 // New opens the engine in dataDir and rebuilds the vector index from it.
-func New(dataDir string, opts *storage.Options) (*Server, error) {
+func New(dataDir string, opts *storage.Options, extra ...Option) (*Server, error) {
+	var cfg options
+	for _, o := range extra {
+		o(&cfg)
+	}
 	db, err := storage.Open(dataDir, opts)
 	if err != nil {
 		return nil, err
 	}
 	// The gRPC server is created here, once, so Serve and Stop never race on
 	// the field: Stop may legitimately run while Serve is still starting.
-	s := &Server{db: db, ix: index.New(index.Options{}), gs: grpc.NewServer()}
+	s := &Server{db: db, ix: index.New(index.Options{}), gs: grpc.NewServer(auth.ServerOptions(cfg.token)...)}
 	pb.RegisterLodestoneServer(s.gs, s)
 
 	seq, errCheck := db.All()

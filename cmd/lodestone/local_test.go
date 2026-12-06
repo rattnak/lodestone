@@ -17,6 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+
+	"github.com/rattnak/lodestone/internal/auth"
 	"github.com/rattnak/lodestone/internal/client"
 	"github.com/rattnak/lodestone/internal/supervisor"
 )
@@ -477,4 +480,140 @@ func TestClusterLocalConsoleControls(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// TestClusterLocalWithAuthToken runs real node processes and the console with
+// a shared token file: the console and a client holding the token work, one
+// without it is refused by every node, and the token never shows up in any
+// process's arguments.
+func TestClusterLocalWithAuthToken(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the binary and runs a real 3-process cluster")
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "lodestone")
+	build := exec.Command("go", "build", "-o", bin, "github.com/rattnak/lodestone/cmd/lodestone")
+	build.Stderr = os.Stderr
+	if err := build.Run(); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+
+	// Create the token with the real command.
+	tokenFile := filepath.Join(root, "token")
+	if out, err := exec.Command(bin, "auth-token", tokenFile).CombinedOutput(); err != nil {
+		t.Fatalf("auth-token: %v\n%s", err, out)
+	}
+	tokenBytes, _ := os.ReadFile(tokenFile)
+	token := strings.TrimSpace(string(tokenBytes))
+	if out, err := exec.Command(bin, "auth-token", tokenFile).CombinedOutput(); err == nil {
+		t.Fatalf("auth-token overwrote an existing file:\n%s", out)
+	}
+
+	base := freeBasePort(t, 3)
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dash := lis.Addr().String()
+	lis.Close()
+
+	cmd := exec.Command(bin, "cluster-local", "-nodes", "3", "-data", filepath.Join(root, "data"),
+		"-base-port", strconv.Itoa(base), "-partitions", "4",
+		"-dashboard", dash, "-no-embed", "-auth-token-file", tokenFile)
+	var out strings.Builder
+	var outMu sync.Mutex
+	stderr, _ := cmd.StderrPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		sc := bufio.NewScanner(stderr)
+		for sc.Scan() {
+			outMu.Lock()
+			out.WriteString(sc.Text() + "\n")
+			outMu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		cmd.Process.Signal(os.Interrupt)
+		done := make(chan struct{})
+		go func() { cmd.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			cmd.Process.Kill()
+			<-done
+		}
+		if t.Failed() {
+			outMu.Lock()
+			t.Logf("cluster-local output:\n%s", out.String())
+			outMu.Unlock()
+		}
+	})
+
+	addrs := make([]string, 3)
+	for i := range addrs {
+		addrs[i] = fmt.Sprintf("127.0.0.1:%d", base+i)
+	}
+	put := func(c *client.Client, k string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		return c.Put(ctx, []byte(k), []byte("v"))
+	}
+	authed, err := client.Dial(addrs[1], auth.DialOption(token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer authed.Close()
+	eventually(t, 40*time.Second, "write with the token", func() error { return put(authed, "k") })
+
+	// Every node refuses a client without the token, and one with a wrong one.
+	for _, addr := range addrs {
+		for name, opts := range map[string][]grpc.DialOption{
+			"no token":    nil,
+			"wrong token": {auth.DialOption(strings.Repeat("a", len(token)))},
+		} {
+			c, err := client.Dial(addr, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := put(c, "evil"); !auth.IsUnauthenticated(err) {
+				t.Errorf("%s via %s: Put = %v, want Unauthenticated", name, addr, err)
+			}
+			c.Close()
+		}
+	}
+
+	// The console authenticates to the cluster with the same token: without
+	// it /api/topology would fail, since Describe needs the token too.
+	eventually(t, 20*time.Second, "console reads topology through the token", func() error {
+		resp, err := http.Get("http://" + dash + "/api/topology")
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		var topo struct {
+			AuthRejected bool  `json:"authRejected"`
+			Standalone   bool  `json:"standalone"`
+			Groups       []any `json:"groups"`
+		}
+		json.NewDecoder(resp.Body).Decode(&topo)
+		// The handler answers 200 for every failure, so the body is what counts.
+		if topo.AuthRejected || topo.Standalone || len(topo.Groups) == 0 {
+			return fmt.Errorf("topology = %+v, want the cluster's groups", topo)
+		}
+		return nil
+	})
+
+	// The token lives in a file, so it must not be in anyone's argv.
+	ps, err := exec.Command("ps", "-axo", "args").Output()
+	if err != nil {
+		t.Skipf("ps unavailable: %v", err)
+	}
+	if strings.Contains(string(ps), token) {
+		t.Fatal("the auth token appears in a process's arguments")
+	}
+	if !strings.Contains(string(ps), "-auth-token-file") {
+		t.Fatal("expected the nodes to have been started with -auth-token-file")
+	}
 }

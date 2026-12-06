@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/rattnak/lodestone/internal/auth"
 	"github.com/rattnak/lodestone/internal/client"
 	"github.com/rattnak/lodestone/internal/embed"
 )
@@ -113,6 +114,12 @@ func (g *Gateway) handleTopology(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	topo, err := g.cl.Describe(ctx)
+	if auth.IsUnauthenticated(err) {
+		// Not a standalone node: the data API refused this console's token.
+		// Say so, or the page would show a misleading "standalone node".
+		writeJSON(w, http.StatusOK, map[string]any{"authRejected": true})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"standalone": true})
 		return

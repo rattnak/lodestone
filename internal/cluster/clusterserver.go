@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/rattnak/lodestone/internal/auth"
 	"github.com/rattnak/lodestone/internal/grpcstop"
 	"github.com/rattnak/lodestone/internal/index"
 	"github.com/rattnak/lodestone/internal/raft"
@@ -58,7 +59,7 @@ type ClusterServer struct {
 func NewClusterServer(node *Node) *ClusterServer {
 	s := &ClusterServer{
 		node:   node,
-		gs:     grpc.NewServer(),
+		gs:     grpc.NewServer(auth.ServerOptions(node.authToken)...),
 		admin:  map[string]pb.ClusterAdminClient{},
 		rawAdm: map[string]*grpc.ClientConn{},
 	}
@@ -456,7 +457,7 @@ func (s *ClusterServer) adminClient(addr string) pb.ClusterAdminClient {
 	if c, ok := s.admin[addr]; ok {
 		return c
 	}
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()), auth.DialOption(s.node.authToken))
 	if err != nil {
 		return nil
 	}
@@ -472,7 +473,7 @@ func (s *ClusterServer) lodestoneClient(addr string) pb.LodestoneClient {
 	if conn, ok := s.rawAdm[addr]; ok {
 		return pb.NewLodestoneClient(conn)
 	}
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()), auth.DialOption(s.node.authToken))
 	if err != nil {
 		return nil
 	}

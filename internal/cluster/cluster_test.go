@@ -46,6 +46,13 @@ func freeAddr(t *testing.T) string {
 
 func startCluster(t *testing.T, n int, partitions uint32, rf int) *testCluster {
 	t.Helper()
+	return startClusterAuth(t, n, partitions, rf, "")
+}
+
+// startClusterAuth is startCluster with every node requiring (and presenting)
+// token. An empty token means no auth.
+func startClusterAuth(t *testing.T, n int, partitions uint32, rf int, token string) *testCluster {
+	t.Helper()
 	addrs := make([]string, n)
 	for i := range addrs {
 		addrs[i] = freeAddr(t)
@@ -59,6 +66,7 @@ func startCluster(t *testing.T, n int, partitions uint32, rf int) *testCluster {
 			Partitions: partitions,
 			RF:         rf,
 			Bootstrap:  true, // initial cluster formation: found as voters
+			AuthToken:  token,
 		})
 		if err != nil {
 			t.Fatal(err)

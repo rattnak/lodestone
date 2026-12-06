@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rattnak/lodestone/internal/auth"
 	"github.com/rattnak/lodestone/internal/client"
 	"github.com/rattnak/lodestone/internal/cluster"
 	"github.com/rattnak/lodestone/internal/embed"
@@ -58,6 +59,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			os.Exit(1)
 		}
+	case "auth-token":
+		if err := runAuthToken(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		}
 	case "dashboard":
 		if err := runDashboard(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
@@ -74,6 +80,7 @@ func usage() {
   lodestone serve     -data <dir> [-addr :7437]
   lodestone cluster   -data <dir> -addr <host:port> [-bootstrap | -seeds <addrs>]
   lodestone cluster-local [-nodes 3] [-data ./local-cluster] [-base-port 7601] [-dashboard 127.0.0.1:8437 [-admin]]
+  lodestone auth-token <file>   (create a shared token; pass it with -auth-token-file)
   lodestone dashboard -server <host:port> [-addr :8437]
   lodestone ingest    -data <dir> -server <host:port> [-sources wikipedia,hackernews]
   lodestone search    -file <texts.txt> -query "..." [-k 5] [-ollama URL] [-model NAME]
@@ -108,9 +115,14 @@ func runCluster(args []string) error {
 	partitions := fs.Int("partitions", 8, "partition count (bootstrap only)")
 	rf := fs.Int("rf", 3, "replication factor")
 	bootstrap := fs.Bool("bootstrap", false, "form a new cluster as a founding node")
+	loadToken := authFlag(fs)
 	fs.Parse(args)
 	if *data == "" {
 		return fmt.Errorf("-data is required")
+	}
+	token, _, err := loadToken()
+	if err != nil {
+		return err
 	}
 
 	var seedList []string
@@ -121,7 +133,7 @@ func runCluster(args []string) error {
 	}
 	node, err := cluster.NewNode(cluster.Options{
 		ID: *addr, Dir: *data, Seeds: seedList,
-		Partitions: uint32(*partitions), RF: *rf, Bootstrap: *bootstrap,
+		Partitions: uint32(*partitions), RF: *rf, Bootstrap: *bootstrap, AuthToken: token,
 	})
 	if err != nil {
 		return err
@@ -154,9 +166,14 @@ func runDashboard(args []string) error {
 	ollamaURL := fs.String("ollama", embed.DefaultBaseURL, "Ollama base URL (for text search)")
 	model := fs.String("model", embed.DefaultModel, "embedding model")
 	noEmbed := fs.Bool("no-embed", false, "disable text search (vector-only)")
+	loadToken := authFlag(fs)
 	fs.Parse(args)
+	token, _, err := loadToken()
+	if err != nil {
+		return err
+	}
 
-	cl, err := client.Dial(*server)
+	cl, err := client.Dial(*server, auth.DialOption(token))
 	if err != nil {
 		return err
 	}
@@ -186,9 +203,14 @@ func runIngest(args []string) error {
 	parts := fs.Int("partitions", 8, "lodelog partition count")
 	ollamaURL := fs.String("ollama", embed.DefaultBaseURL, "Ollama base URL")
 	model := fs.String("model", embed.DefaultModel, "embedding model")
+	loadToken := authFlag(fs)
 	fs.Parse(args)
 	if *data == "" {
 		return fmt.Errorf("-data is required")
+	}
+	token, _, err := loadToken()
+	if err != nil {
+		return err
 	}
 
 	lg, err := lodelog.Open(filepath.Join(*data, "lodelog"), *parts)
@@ -197,7 +219,7 @@ func runIngest(args []string) error {
 	}
 	defer lg.Close()
 
-	cl, err := client.Dial(*server)
+	cl, err := client.Dial(*server, auth.DialOption(token))
 	if err != nil {
 		return err
 	}
@@ -244,12 +266,17 @@ func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", ":7437", "listen address")
 	data := fs.String("data", "", "data directory")
+	loadToken := authFlag(fs)
 	fs.Parse(args)
 	if *data == "" {
 		return fmt.Errorf("-data is required")
 	}
+	token, _, err := loadToken()
+	if err != nil {
+		return err
+	}
 
-	srv, err := server.New(*data, nil)
+	srv, err := server.New(*data, nil, server.WithAuthToken(token))
 	if err != nil {
 		return err
 	}

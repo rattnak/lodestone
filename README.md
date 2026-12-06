@@ -85,6 +85,30 @@ go run ./cmd/lodestone ingest -data ./ingest -server 127.0.0.1:7601 \
   -sources wikipedia,hackernews
 ```
 
+### Authentication
+
+The data API (the gRPC port) is open by default, which is fine on a laptop and
+wrong anywhere else. To require a shared token on every call:
+
+```sh
+go run ./cmd/lodestone auth-token ./token          # creates a 256-bit token, mode 600
+
+go run ./cmd/lodestone cluster -addr 127.0.0.1:7601 -data ./n1 -bootstrap -auth-token-file ./token
+go run ./cmd/lodestone cluster -addr 127.0.0.1:7602 -data ./n2 -seeds 127.0.0.1:7601 -auth-token-file ./token
+go run ./cmd/lodestone dashboard -server 127.0.0.1:7601 -auth-token-file ./token
+# also: serve, ingest, cluster-local
+```
+
+Every node, client, and the console must share the token. Nodes use it with
+each other too, so a stranger can neither read data nor join the cluster nor
+inject Raft messages. It is read from a file (a group- or world-readable file
+is refused) so it never shows up in the process list.
+
+**This is not encryption.** The token and the data travel in clear text, so
+on an untrusted network run it behind TLS (a tunnel, mesh, or proxy). There
+are no users or roles, and the console's own HTTP port has its separate
+loopback-only admin token.
+
 ```sh
 go build ./...
 go test -race ./...                              # full suite
