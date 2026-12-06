@@ -144,6 +144,12 @@ func TestFailoverDrillKeepsServingAndStaysLinearizable(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs a real 3-process cluster for ~20s")
 	}
+	// ~20s of real processes is too much for every pull request, so the
+	// required CI check skips it and the nightly torture job runs it
+	// (LODESTONE_DRILL=1). Locally it runs by default.
+	if os.Getenv("CI") != "" && os.Getenv("LODESTONE_DRILL") == "" {
+		t.Skip("skipped in per-PR CI; the nightly torture job runs it (set LODESTONE_DRILL=1 to force)")
+	}
 	root := t.TempDir()
 	bin := filepath.Join(root, "lodestone")
 	build := exec.Command("go", "build", "-o", bin, "github.com/rattnak/lodestone/cmd/lodestone")
