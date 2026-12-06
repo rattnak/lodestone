@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/rattnak/lodestone/internal/auth"
 	"github.com/rattnak/lodestone/internal/raft"
 	"github.com/rattnak/lodestone/internal/server/pb"
 )
@@ -23,10 +24,12 @@ type grpcTransport struct {
 	conns   map[string]pb.RaftTransportClient
 	rawConn map[string]*grpc.ClientConn
 	closed  bool
+	token   string
 }
 
-func newGRPCTransport() *grpcTransport {
+func newGRPCTransport(token string) *grpcTransport {
 	return &grpcTransport{
+		token:   token,
 		conns:   map[string]pb.RaftTransportClient{},
 		rawConn: map[string]*grpc.ClientConn{},
 	}
@@ -61,7 +64,7 @@ func (t *grpcTransport) clientFor(addr string) pb.RaftTransportClient {
 	if c, ok := t.conns[addr]; ok {
 		return c
 	}
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()), auth.DialOption(t.token))
 	if err != nil {
 		return nil
 	}

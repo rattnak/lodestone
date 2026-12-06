@@ -39,6 +39,7 @@ type Node struct {
 	// nodes that joined an existing cluster) fresh groups open as learners
 	// that wait to be added by the partition's leader.
 	bootstrap bool
+	authToken string // shared secret for incoming and outgoing calls; empty = off
 	booted    bool
 
 	stop chan struct{}
@@ -57,6 +58,10 @@ type Options struct {
 	// existing cluster leaves this false and is added to each partition by
 	// that partition's current leader.
 	Bootstrap bool
+	// AuthToken, if set, is the shared secret this node requires on every
+	// incoming call and presents on every outgoing one (Raft traffic,
+	// membership, forwarded requests). All nodes of a cluster must agree.
+	AuthToken string
 }
 
 const (
@@ -83,7 +88,8 @@ func NewNode(opts Options) (*Node, error) {
 		partitions: opts.Partitions,
 		rf:         opts.RF,
 		bootstrap:  opts.Bootstrap,
-		trans:      newGRPCTransport(),
+		trans:      newGRPCTransport(opts.AuthToken),
+		authToken:  opts.AuthToken,
 		groups:     map[uint32]*Group{},
 		stop:       make(chan struct{}),
 	}

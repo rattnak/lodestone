@@ -402,7 +402,8 @@
   async function pollTopo(){
     try {
       const r = await fetch("/api/topology"); const d = await r.json();
-      if (d.standalone){ topo=null; $("#topo-note").textContent="standalone node — no partitions"; $("#ringwrap").style.display="none"; }
+      if (d.authRejected){ topo=null; $("#topo-note").textContent="the cluster rejected this console's auth token — restart it with the right -auth-token-file"; $("#ringwrap").style.display="none"; }
+      else if (d.standalone){ topo=null; $("#topo-note").textContent="standalone node — no partitions"; $("#ringwrap").style.display="none"; }
       else { topo=d; $("#ringwrap").style.display="flex";
         $("#topo-note").textContent = `${d.partitions} partitions · ${d.nodes.length} node(s) · this node hosts ${d.groups.length}`;
         trackElections(d.groups); renderTopo(); }

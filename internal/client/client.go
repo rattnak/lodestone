@@ -21,9 +21,10 @@ type Client struct {
 	admin pb.ClusterAdminClient
 }
 
-// Dial connects to a lodestone server at addr (host:port).
-func Dial(addr string) (*Client, error) {
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+// Dial connects to a lodestone server at addr (host:port). Pass
+// auth.DialOption(token) when the server requires a token.
+func Dial(addr string, opts ...grpc.DialOption) (*Client, error) {
+	conn, err := grpc.NewClient(addr, append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, opts...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -37,12 +38,15 @@ func Dial(addr string) (*Client, error) {
 //
 // Failover is per connection, not per call: the first RPC issued right after
 // the node it was using dies can fail, and the next one succeeds.
-func DialAny(addrs ...string) (*Client, error) {
+func DialAny(addrs ...string) (*Client, error) { return DialAnyWith(addrs) }
+
+// DialAnyWith is DialAny with extra dial options, such as auth.DialOption.
+func DialAnyWith(addrs []string, opts ...grpc.DialOption) (*Client, error) {
 	if len(addrs) == 0 {
 		return nil, errors.New("client: DialAny needs at least one address")
 	}
 	if len(addrs) == 1 {
-		return Dial(addrs[0])
+		return Dial(addrs[0], opts...)
 	}
 	r := manual.NewBuilderWithScheme("lodestone")
 	state := resolver.State{}
@@ -51,8 +55,7 @@ func DialAny(addrs ...string) (*Client, error) {
 	}
 	r.InitialState(state)
 	conn, err := grpc.NewClient("lodestone:///cluster",
-		grpc.WithResolvers(r),
-		grpc.WithTransportCredentials(insecure.NewCredentials()))
+		append([]grpc.DialOption{grpc.WithResolvers(r), grpc.WithTransportCredentials(insecure.NewCredentials())}, opts...)...)
 	if err != nil {
 		return nil, err
 	}

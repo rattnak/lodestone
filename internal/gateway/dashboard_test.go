@@ -50,3 +50,9 @@ func TestDashboardGuardsLocalStorage(t *testing.T) {
 		}
 	}
 }
+
+func TestDashboardExplainsRejectedAuthToken(t *testing.T) {
+	if !strings.Contains(dashboardHTML, "d.authRejected") {
+		t.Fatal("the page does not handle authRejected, so a bad token would look like a standalone node")
+	}
+}

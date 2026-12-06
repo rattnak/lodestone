@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/rattnak/lodestone/internal/auth"
 	"github.com/rattnak/lodestone/internal/client"
 	"github.com/rattnak/lodestone/internal/server/pb"
 )
@@ -285,5 +286,44 @@ func TestStopWithOpenTelemetryStream(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Stop hung with a telemetry stream open")
+	}
+}
+
+func TestAuthTokenProtectsTheSingleNodeServer(t *testing.T) {
+	const token = "0123456789abcdef0123456789abcdef"
+	srv, err := New(t.TempDir(), nil, WithAuthToken(token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lis := bufconn.Listen(1 << 20)
+	go srv.Serve(lis)
+	t.Cleanup(func() { srv.Stop() })
+	dialer := grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) })
+
+	open := func(opts ...grpc.DialOption) *client.Client {
+		conn, err := grpc.NewClient("passthrough:///bufnet",
+			append([]grpc.DialOption{dialer, grpc.WithTransportCredentials(insecure.NewCredentials())}, opts...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := client.FromConn(conn)
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	ctx := context.Background()
+
+	if err := open(auth.DialOption(token)).Put(ctx, []byte("k"), []byte("v")); err != nil {
+		t.Fatalf("put with the token: %v", err)
+	}
+	for name, c := range map[string]*client.Client{
+		"no token":    open(),
+		"wrong token": open(auth.DialOption("wrong-wrong-wrong-wrong-wrong-wrong")),
+	} {
+		if err := c.Put(ctx, []byte("x"), []byte("y")); !auth.IsUnauthenticated(err) {
+			t.Errorf("%s: Put = %v, want Unauthenticated", name, err)
+		}
+		if _, _, err := c.Get(ctx, []byte("k")); !auth.IsUnauthenticated(err) {
+			t.Errorf("%s: Get = %v, want Unauthenticated", name, err)
+		}
 	}
 }
