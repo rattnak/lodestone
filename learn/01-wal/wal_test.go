@@ -28,8 +28,8 @@ func eq(a, b Record) bool {
 	return a.Op == b.Op && bytes.Equal(a.Key, b.Key) && bytes.Equal(a.Value, b.Value)
 }
 
-// 1. Round-trip: append, sync, replay — same records, in order, including
-//    empty keys and nil values.
+//  1. Round-trip: append, sync, replay — same records, in order, including
+//     empty keys and nil values.
 func TestRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.wal")
 	w, err := OpenWAL(path)
@@ -107,8 +107,8 @@ func TestReplayThenAppend(t *testing.T) {
 	}
 }
 
-// 3. Torn tail: garbage appended after a crash is discarded on reopen, and the
-//    log is usable again.
+//  3. Torn tail: garbage appended after a crash is discarded on reopen, and the
+//     log is usable again.
 func TestTornTailRecovered(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.wal")
 	w, _ := OpenWAL(path)
@@ -147,9 +147,9 @@ func TestTornTailRecovered(t *testing.T) {
 	}
 }
 
-// 4. The property test: a crash can cut a synced log at ANY byte offset.
-//    Reopening must always recover exactly a prefix of the synced records —
-//    never an error, never a partial or reordered record.
+//  4. The property test: a crash can cut a synced log at ANY byte offset.
+//     Reopening must always recover exactly a prefix of the synced records —
+//     never an error, never a partial or reordered record.
 func TestCrashRecoveryProperty(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "full.wal")
 	w, err := OpenWAL(path)
